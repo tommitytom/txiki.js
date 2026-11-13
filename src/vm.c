@@ -694,12 +694,17 @@ void tjs__drain_microtasks(JSContext *ctx) {
 
     /* Nothing runs JS once the embedder's exit hook has taken an exit: the session has ended, and a job queued behind
      * the exit would be code running after its unwinding - its side effects the session's last word, and an error it
-     * threw replacing the exit's own marker. */
+     * threw replacing the exit's own marker.
+     *
+     * That is checked on EVERY pass, not only before the first one: quickjs-ng swallows the uncatchable marker on three
+     * paths and the job that called tjs.exit then returns NORMALLY (a promise executor's `new Promise(() =>
+     * tjs.exit(0))`, js_promise_resolve_thenable_job, and an async generator's resume_next), so JS_ExecutePendingJob
+     * reports a job done and the drain would go on to the next queued one. */
     TJSRuntime *qrt0 = TJS_GetRuntime(ctx);
     CHECK_NOT_NULL(qrt0);
-    if (qrt0->exit_taken) return;
 
     for (;;) {
+        if (qrt0->exit_taken) break;
         err = JS_ExecutePendingJob(JS_GetRuntime(ctx), &ctx1);
         if (err <= 0) {
             if (err < 0) {
@@ -742,10 +747,15 @@ void tjs__execute_jobs(JSContext *ctx) {
         JS_FreeValue(ctx, event_name);
 
         bool should_abort = false;
+        /* A listener that called tjs.exit ended the session: its uncatchable marker is pending, it IS the unwinding and
+         * not an error to print, and nothing queued behind it may be dispatched. */
+        bool exit_taken = qrt->exit_taken;
 
         if (JS_IsException(ret)) {
-            tjs_dump_error(ctx);
-            should_abort = true;
+            if (!exit_taken) {
+                tjs_dump_error(ctx);
+                should_abort = true;
+            }
         } else {
             if (JS_ToBool(ctx, ret)) {
                 /* The event wasn't cancelled, abort. */
@@ -755,7 +765,9 @@ void tjs__execute_jobs(JSContext *ctx) {
 
         JS_FreeValue(ctx, ret);
 
-        if (should_abort) {
+        if (exit_taken || should_abort) {
+            /* Every rejection queued behind this one is dropped: the session is aborting on this one's reason, or it has
+             * already ended with an exit the listener asked for (whose marker stays pending for the embedder). */
             JSValue reason = pr->reason;
             /* Free all pending rejections. */
             struct list_head *el2, *el3;
@@ -768,8 +780,10 @@ void tjs__execute_jobs(JSContext *ctx) {
                 list_del(&pr2->link);
                 js_free(ctx, pr2);
             }
-            JS_Throw(ctx, reason);
-            TJS_Stop(qrt);
+            if (!exit_taken) {
+                JS_Throw(ctx, reason);
+                TJS_Stop(qrt);
+            }
             return;
         }
 
@@ -868,7 +882,8 @@ int TJS_Run(TJSRuntime *qrt) {
 void TJS_Stop(TJSRuntime *qrt) {
     CHECK_NOT_NULL(qrt);
     /* Recorded here, not only in the async callback: a loop that is being stopped returns from uv_run without
-     * servicing the handle, and an embedder driving the loop by hand has to see the request in the same turn. */
+     * servicing the handle, and an embedder driving the loop by hand has to see the request in the same turn. Written on
+     * this runtime's own thread only (see TJSRuntime::stop_requested). */
     qrt->stop_requested = true;
     uv_async_send(&qrt->stop);
 }
@@ -942,14 +957,19 @@ JSValue TJS_EvalModuleContent(JSContext *ctx,
     }
 
     /* Emit 'load' event - unless an embedder's exit hook took an exit during the module body: the session has ended,
-     * and a listener is code running after its exit. */
+     * and a listener is code running after its exit. A listener of THIS event that exits is the same case one step
+     * later: its uncatchable marker is the unwinding, not an error, so nothing is printed for it either. */
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
     bool exit_taken = qrt != NULL && qrt->exit_taken;
     if (!JS_IsException(ret) && is_main && !exit_taken) {
         static char emit_load[] = "globalThis.dispatchEvent(new Event('load'));";
         JSValue ret1 = JS_Eval(ctx, emit_load, strlen(emit_load), "<global>", JS_EVAL_TYPE_GLOBAL);
         if (JS_IsException(ret1)) {
-            tjs_dump_error(ctx);
+            if (qrt == NULL || !qrt->exit_taken) {
+                tjs_dump_error(ctx);
+            } else {
+                JS_FreeValue(ctx, JS_GetException(ctx));
+            }
         }
     }
 

@@ -520,7 +520,10 @@ static JSValue tjs_worker_terminate(JSContext *ctx, JSValue this_val, int argc, 
         return JS_EXCEPTION;
     }
     if (w->wrt) {
-        TJS_Stop(w->wrt);
+        /* Wake the worker's loop WITHOUT TJS_Stop: that records a stop request in the runtime, and the flag belongs to
+         * the runtime's own thread - this is the parent's, so a write here would race the worker's own TJS_Stop call (a
+         * callback that threw). Nothing reads a worker's flag, since an embedder drives no worker's loop. */
+        uv_async_send(&w->wrt->stop);
         CHECK_EQ(uv_thread_join(&w->tid), 0);
         uv_update_time(tjs_get_loop(ctx));
         w->wrt = NULL;

@@ -85,10 +85,11 @@ struct TJSRuntime {
     bool is_worker;
     bool freeing;
     bool draining_microtasks;
-    /* Set where a stop is REQUESTED: on the runtime's own JS thread (a callback that threw, an embedder's exit hook),
-     * or by an owner that is about to join it (tjs_worker_terminate). Read by TJS_StopRequested from the thread that
-     * drives the loop - an embedder's, for the runtime it owns - so no read races a write: a worker runtime's flag is
-     * written by whichever thread asks it to stop and read by nobody, since an embedder drives no worker's loop. */
+    /* Set where a stop is REQUESTED, on the runtime's OWN JS thread (a callback that threw, an embedder's exit hook).
+     * Read by TJS_StopRequested from the thread that drives the loop - an embedder's, for the runtime it owns - so no
+     * read races a write. An owner that stops a WORKER (tjs_worker_terminate) wakes its loop without this flag, since a
+     * second writer would race the worker's own TJS_Stop call, and nothing reads a worker's flag: an embedder drives no
+     * worker's loop. */
     bool stop_requested;
     /* An embedder's exit hook (tjs.h) and its opaque, NULL for the stock exit(). */
     TJSExitHook exit_hook;

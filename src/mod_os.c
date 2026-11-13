@@ -31,6 +31,10 @@
 static JSValue tjs_exit(JSContext *ctx, JSValue this_val, int argc, JSValue *argv) {
     int status;
     if (JS_ToInt32(ctx, &status, argv[0])) {
+        /* A Symbol or a BigInt: the TypeError is the conversion's, not a session error that was pending when the exit was
+         * asked for, so it is freed here rather than left for the hook to report as one (the stock path exits -1 with
+         * nothing printed). */
+        JS_FreeValue(ctx, JS_GetException(ctx));
         status = -1;
     }
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
