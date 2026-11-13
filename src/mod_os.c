@@ -33,6 +33,25 @@ static JSValue tjs_exit(JSContext *ctx, JSValue this_val, int argc, JSValue *arg
     if (JS_ToInt32(ctx, &status, argv[0])) {
         status = -1;
     }
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+    if (qrt != NULL && qrt->exit_hook != NULL &&
+        qrt->exit_hook(qrt, status, JS_HasException(ctx), qrt->exit_hook_opaque)) {
+        /* The embedder owns this exit: it has recorded the status and returns from its own loop, so nothing is printed
+         * here and the process does not end inside the call. What unwinds the JS stack is the UNCATCHABLE error below:
+         * it passes through try, catch and finally, out of async functions and out of promise jobs, so the embedder's
+         * frame runs its teardown. exit_taken is what keeps the rest of the runtime quiet until then - a promise job, a
+         * timer callback or the module's load event must not run JS after the session has exited - and the stop
+         * request is recorded here as well, since the loop is being stopped and its async handle may never be
+         * serviced. */
+        qrt->exit_taken = true;
+        qrt->stop_requested = true;
+        uv_stop(&qrt->loop);
+        JS_ThrowInternalError(ctx, "tjs.exit(%d) taken by the embedder's exit hook", status);
+        JSValue exc = JS_GetException(ctx);
+        JS_SetUncatchableError(ctx, exc);
+        JS_Throw(ctx, exc); /* takes ownership */
+        return JS_EXCEPTION;
+    }
     /* Reset TTY state (if it had changed) before exiting. */
     uv_tty_reset_mode();
     exit(status);

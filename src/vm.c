@@ -692,6 +692,13 @@ void tjs__drain_microtasks(JSContext *ctx) {
     JSContext *ctx1;
     int err;
 
+    /* Nothing runs JS once the embedder's exit hook has taken an exit: the session has ended, and a job queued behind
+     * the exit would be code running after its unwinding - its side effects the session's last word, and an error it
+     * threw replacing the exit's own marker. */
+    TJSRuntime *qrt0 = TJS_GetRuntime(ctx);
+    CHECK_NOT_NULL(qrt0);
+    if (qrt0->exit_taken) return;
+
     for (;;) {
         err = JS_ExecutePendingJob(JS_GetRuntime(ctx), &ctx1);
         if (err <= 0) {
@@ -715,6 +722,8 @@ void tjs__execute_jobs(JSContext *ctx) {
      * (e.g. Promise.reject(x).catch(fn)) don't spuriously fire events. */
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
     CHECK_NOT_NULL(qrt);
+    /* An exit ends the session: no unhandledrejection event is dispatched after it either (its listener is JS). */
+    if (qrt->exit_taken) return;
     struct list_head *el, *el1;
     list_for_each_safe(el, el1, &qrt->pending_rejections) {
         TJSPendingRejection *pr = list_entry(el, TJSPendingRejection, link);
@@ -858,7 +867,26 @@ int TJS_Run(TJSRuntime *qrt) {
 
 void TJS_Stop(TJSRuntime *qrt) {
     CHECK_NOT_NULL(qrt);
+    /* Recorded here, not only in the async callback: a loop that is being stopped returns from uv_run without
+     * servicing the handle, and an embedder driving the loop by hand has to see the request in the same turn. */
+    qrt->stop_requested = true;
     uv_async_send(&qrt->stop);
+}
+
+bool TJS_StopRequested(TJSRuntime *qrt) {
+    CHECK_NOT_NULL(qrt);
+    return qrt->stop_requested;
+}
+
+void TJS_SetExitHook(TJSRuntime *qrt, TJSExitHook hook, void *opaque) {
+    CHECK_NOT_NULL(qrt);
+    qrt->exit_hook = hook;
+    qrt->exit_hook_opaque = opaque;
+}
+
+bool TJS_ExitTaken(TJSRuntime *qrt) {
+    CHECK_NOT_NULL(qrt);
+    return qrt->exit_taken;
 }
 
 uv_loop_t *TJS_GetLoop(TJSRuntime *qrt) {
@@ -913,8 +941,11 @@ JSValue TJS_EvalModuleContent(JSContext *ctx,
         ret = JS_EvalFunction(ctx, ret);
     }
 
-    /* Emit 'load' event. */
-    if (!JS_IsException(ret) && is_main) {
+    /* Emit 'load' event - unless an embedder's exit hook took an exit during the module body: the session has ended,
+     * and a listener is code running after its exit. */
+    TJSRuntime *qrt = TJS_GetRuntime(ctx);
+    bool exit_taken = qrt != NULL && qrt->exit_taken;
+    if (!JS_IsException(ret) && is_main && !exit_taken) {
         static char emit_load[] = "globalThis.dispatchEvent(new Event('load'));";
         JSValue ret1 = JS_Eval(ctx, emit_load, strlen(emit_load), "<global>", JS_EVAL_TYPE_GLOBAL);
         if (JS_IsException(ret1)) {
