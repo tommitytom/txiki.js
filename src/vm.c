@@ -767,7 +767,9 @@ void tjs__execute_jobs(JSContext *ctx) {
 
         if (exit_taken || should_abort) {
             /* Every rejection queued behind this one is dropped: the session is aborting on this one's reason, or it has
-             * already ended with an exit the listener asked for (whose marker stays pending for the embedder). */
+             * already ended with an exit the listener asked for (whose marker stays pending for the embedder). THIS
+             * one's reason is the loop's to dispose of either way: the abort path hands it to JS_Throw, the exit path
+             * frees it, since nothing else would and the object would outlive the runtime. */
             JSValue reason = pr->reason;
             /* Free all pending rejections. */
             struct list_head *el2, *el3;
@@ -783,6 +785,8 @@ void tjs__execute_jobs(JSContext *ctx) {
             if (!exit_taken) {
                 JS_Throw(ctx, reason);
                 TJS_Stop(qrt);
+            } else {
+                JS_FreeValue(ctx, reason); /* nothing takes it: the exit's marker is what stays pending */
             }
             return;
         }
