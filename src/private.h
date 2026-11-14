@@ -69,6 +69,9 @@ typedef struct {
     struct list_head link;
     JSValue promise;
     JSValue reason;
+    /* Set when an unhandled-rejection pass begins: the pass dispatches only these, so one a listener queues waits for
+     * the next pass. */
+    bool due;
 } TJSPendingRejection;
 
 struct TJSRuntime {

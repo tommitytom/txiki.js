@@ -328,6 +328,7 @@ static void tjs__pending_rejections_add(TJSRuntime *qrt, JSContext *ctx, JSValue
     }
     pr->promise = JS_DupValue(ctx, promise);
     pr->reason = JS_DupValue(ctx, reason);
+    pr->due = false;
     list_add_tail(&pr->link, &qrt->pending_rejections);
     /* The tracker can fire from inside a libuv callback (e.g. when an
      * async finally completes during the close phase).  Make sure the loop
@@ -729,9 +730,21 @@ void tjs__execute_jobs(JSContext *ctx) {
     CHECK_NOT_NULL(qrt);
     /* An exit ends the session: no unhandledrejection event is dispatched after it either (its listener is JS). */
     if (qrt->exit_taken) return;
-    struct list_head *el, *el1;
-    list_for_each_safe(el, el1, &qrt->pending_rejections) {
-        TJSPendingRejection *pr = list_entry(el, TJSPendingRejection, link);
+    /* Each rejection is taken off the list BEFORE its event is dispatched. A listener that handles a promise - the
+     * event's own (e.promise.catch()) or one still queued behind it - makes the tracker remove that promise's entry and
+     * free it, so the list must not name an entry this loop still holds: walking it in place read, unlinked and freed
+     * the current entry a second time, and kept a pointer to the next one. The pass dispatches only what was queued
+     * when it began (`due`), so a rejection a listener queues waits for the next pass. */
+    struct list_head *el;
+    list_for_each(el, &qrt->pending_rejections) {
+        list_entry(el, TJSPendingRejection, link)->due = true;
+    }
+    while (!list_empty(&qrt->pending_rejections)) {
+        TJSPendingRejection *pr = list_entry(qrt->pending_rejections.next, TJSPendingRejection, link);
+        if (!pr->due) {
+            break; /* queued during this pass: every entry behind it was too */
+        }
+        list_del(&pr->link);
 
         JSValue event_name = JS_NewString(ctx, "unhandledrejection");
         JSValue args[3];
@@ -771,14 +784,14 @@ void tjs__execute_jobs(JSContext *ctx) {
              * one's reason is the loop's to dispose of either way: the abort path hands it to JS_Throw, the exit path
              * frees it, since nothing else would and the object would outlive the runtime. */
             JSValue reason = pr->reason;
+            JS_FreeValue(ctx, pr->promise);
+            js_free(ctx, pr); /* already off the list */
             /* Free all pending rejections. */
             struct list_head *el2, *el3;
             list_for_each_safe(el2, el3, &qrt->pending_rejections) {
                 TJSPendingRejection *pr2 = list_entry(el2, TJSPendingRejection, link);
                 JS_FreeValue(ctx, pr2->promise);
-                if (pr2 != pr) {
-                    JS_FreeValue(ctx, pr2->reason);
-                }
+                JS_FreeValue(ctx, pr2->reason);
                 list_del(&pr2->link);
                 js_free(ctx, pr2);
             }
@@ -791,7 +804,6 @@ void tjs__execute_jobs(JSContext *ctx) {
             return;
         }
 
-        list_del(&pr->link);
         JS_FreeValue(ctx, pr->promise);
         JS_FreeValue(ctx, pr->reason);
         js_free(ctx, pr);
