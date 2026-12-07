@@ -420,8 +420,9 @@ static void tjs__lws_init(TJSRuntime *qrt) {
     void *foreign_loops[1] = { &qrt->loop };
     info.foreign_loops = foreign_loops;
 
-    /* Cookie jar is context-level in lws, must be set here. */
-    CHECK_NOT_NULL(qrt->lws.cookie_jar_path);
+    /* Cookie jar is context-level in lws, must be set here. An embedder that never called setCookieJarPath runs with
+     * no cookie jar (lws creates none for a null path, and every cookie send and parse checks for one) rather than
+     * aborting at its first fetch. */
     info.http_nsc_filepath = qrt->lws.cookie_jar_path;
 
     qrt->lws.ctx = lws_create_context(&info);
