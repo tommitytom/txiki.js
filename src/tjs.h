@@ -54,6 +54,7 @@ typedef struct TJSRunOptions {
 void TJS_DefaultOptions(TJSRunOptions *options);
 TJSRuntime *TJS_NewRuntime(void);
 TJSRuntime *TJS_NewRuntimeOptions(TJSRunOptions *options);
+/* Waits up to 2 s for the loop's requests in flight, so it must not be called from a callback of that loop. */
 void TJS_FreeRuntime(TJSRuntime *qrt);
 void TJS_Initialize(int argc, char **argv);
 JSContext *TJS_GetJSContext(TJSRuntime *qrt);

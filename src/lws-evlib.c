@@ -64,7 +64,8 @@
  *
  * Invariant: lws_context_destroy() must never be called from inside an lws
  * callback (it would close the tick handles this event lib is running on).
- * txiki only calls it from TJS_FreeRuntime, after the loop has exited.
+ * txiki only calls it from TJS_FreeRuntime, which must itself not be called from a callback of its own loop
+ * (it turns that loop to drain its requests).
  */
 
 #include "hash.h"

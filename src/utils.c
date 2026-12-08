@@ -187,7 +187,7 @@ void tjs_call_handler(JSContext *ctx, JSValue func, int argc, JSValue *argv) {
      * ended, and the loop is only finishing the iteration it is in. */
     TJSRuntime *qrt = TJS_GetRuntime(ctx);
     CHECK_NOT_NULL(qrt);
-    if (qrt->exit_taken) return;
+    if (qrt->exit_taken || qrt->freeing) return;
     /* 'func' might be destroyed when calling itself (if it frees the
        handler), so must take extra care */
     func1 = JS_DupValue(ctx, func);

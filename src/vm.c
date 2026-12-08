@@ -523,13 +523,14 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
 
     /* Let the requests in flight (file operations, thread-pool work such as webcrypto, DNS) finish while the JS
      * context is still alive: their callbacks settle promises and release references in it, so one that completed
-     * after the context was freed would touch freed memory. The loop is turned with NOWAIT and a short sleep rather
-     * than ONCE, because ONCE would block on handles that never finish (a server, a timer, an lws keepalive). The
-     * wait is bounded, a request that outlives it is abandoned below. */
+     * after the context was freed would touch freed memory. No JS runs meanwhile (a settled promise only queues its
+     * jobs, and the handlers and the job queue are gated on `freeing`): the embedder has already destroyed what that
+     * JS would call. The loop is turned with NOWAIT and a short sleep rather than ONCE, because ONCE would block on
+     * handles that never finish (a server, a timer, an lws keepalive). The wait is bounded, a request that outlives it
+     * is abandoned below. */
     const uint64_t drain_deadline = uv_hrtime() + TJS__DRAIN_TIMEOUT_NS;
     while (qrt->loop.active_reqs.count > 0 && uv_hrtime() < drain_deadline) {
         uv_run(&qrt->loop, UV_RUN_NOWAIT);
-        tjs__execute_jobs(qrt->ctx);
         if (qrt->loop.active_reqs.count > 0) {
             uv_sleep(1);
         }
@@ -571,6 +572,12 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
     /* Destroy shared TLS context. */
     tjs__mod_tls_cleanup(qrt);
 
+    /* An abandoned request still owns the loop, holds references into the engine and its worker will touch both: leak
+     * the loop and the engine rather than run its callback against a freed context or free what it points into. */
+    if (abandoned) {
+        return;
+    }
+
     /* Destroy the JS engine. */
     JS_FreeValue(qrt->ctx, qrt->builtins.dispatch_event_func);
     qrt->builtins.dispatch_event_func = JS_UNDEFINED;
@@ -602,12 +609,6 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
         qrt->wasm_ctx.initialized = false;
     }
 #endif
-
-    /* An abandoned request still owns the loop and its worker will touch it: leak both rather than run its callback
-     * against the freed context or free what it points into. */
-    if (abandoned) {
-        return;
-    }
 
     /* Cleanup loop. All handles should be closed. */
     int closed = 0;
@@ -730,7 +731,8 @@ void tjs__drain_microtasks(JSContext *ctx) {
     CHECK_NOT_NULL(qrt0);
 
     for (;;) {
-        if (qrt0->exit_taken) break;
+        /* Nor while the runtime is being freed: its embedder has already torn down what that JS would call. */
+        if (qrt0->exit_taken || qrt0->freeing) break;
         err = JS_ExecutePendingJob(JS_GetRuntime(ctx), &ctx1);
         if (err <= 0) {
             if (err < 0) {
