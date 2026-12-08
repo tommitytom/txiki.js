@@ -515,8 +515,27 @@ TJSRuntime *TJS_NewRuntimeInternal(bool is_worker, TJSRunOptions *options) {
     return qrt;
 }
 
+/* How long TJS_FreeRuntime waits for the requests in flight. */
+#define TJS__DRAIN_TIMEOUT_NS (2000ULL * 1000000ULL)
+
 void TJS_FreeRuntime(TJSRuntime *qrt) {
     qrt->freeing = true;
+
+    /* Let the requests in flight (file operations, thread-pool work such as webcrypto, DNS) finish while the JS
+     * context is still alive: their callbacks settle promises and release references in it, so one that completed
+     * after the context was freed would touch freed memory. The loop is turned with NOWAIT and a short sleep rather
+     * than ONCE, because ONCE would block on handles that never finish (a server, a timer, an lws keepalive). The
+     * wait is bounded, a request that outlives it is abandoned below. */
+    const uint64_t drain_deadline = uv_hrtime() + TJS__DRAIN_TIMEOUT_NS;
+    while (qrt->loop.active_reqs.count > 0 && uv_hrtime() < drain_deadline) {
+        uv_run(&qrt->loop, UV_RUN_NOWAIT);
+        tjs__execute_jobs(qrt->ctx);
+        if (qrt->loop.active_reqs.count > 0) {
+            uv_sleep(1);
+        }
+    }
+    /* A request still in flight now would complete into the freed context if the loop ran again. */
+    const bool abandoned = qrt->loop.active_reqs.count > 0;
 
     /* Close all core loop handles. */
     uv_close((uv_handle_t *) &qrt->jobs.prepare, NULL);
@@ -583,6 +602,12 @@ void TJS_FreeRuntime(TJSRuntime *qrt) {
         qrt->wasm_ctx.initialized = false;
     }
 #endif
+
+    /* An abandoned request still owns the loop and its worker will touch it: leak both rather than run its callback
+     * against the freed context or free what it points into. */
+    if (abandoned) {
+        return;
+    }
 
     /* Cleanup loop. All handles should be closed. */
     int closed = 0;
