@@ -202,6 +202,18 @@ if(WIN32)
     target_compile_definitions(tjs PRIVATE WIN32_LEAN_AND_MEAN)
 endif()
 
+# For an embedder that needs the hook in every runtime of its program, TJS_NewRuntime()'s
+# included. A build-time name keeps it out of any process-wide variable. The embedder links
+# the function's definition into the program (tjs itself does not define it).
+if(NOT DEFINED TJS_NEW_RUNTIME_HOOK)
+    # Not when a parent project has set it as a plain variable: this would drop that (CMP0126).
+    set(TJS_NEW_RUNTIME_HOOK "" CACHE STRING
+        "C function that TJS_DefaultOptions() sets as on_new_runtime (see src/tjs.h); empty for none")
+endif()
+if(TJS_NEW_RUNTIME_HOOK)
+    target_compile_definitions(tjs PRIVATE TJS__NEW_RUNTIME_HOOK=${TJS_NEW_RUNTIME_HOOK})
+endif()
+
 target_include_directories(tjs PUBLIC src)
 
 add_executable(tjs-cli

@@ -478,8 +478,19 @@ static int tjs__worker_interrupt_handler(JSContext *ctx, void *opaque) {
     return atomic_load(&qrt->terminating);
 }
 
+#ifdef TJS__NEW_RUNTIME_HOOK
+/* Defined by the embedder, which names it with the CMake setting TJS_NEW_RUNTIME_HOOK. */
+extern void TJS__NEW_RUNTIME_HOOK(JSContext *ctx, JSValueConst core);
+#else
+#define TJS__NEW_RUNTIME_HOOK NULL
+#endif
+
 void TJS_DefaultOptions(TJSRunOptions *options) {
-    static TJSRunOptions default_options = { .mem_limit = 0, .stack_size = TJS__DEFAULT_STACK_SIZE };
+    static const TJSRunOptions default_options = {
+        .mem_limit = 0,
+        .stack_size = TJS__DEFAULT_STACK_SIZE,
+        .on_new_runtime = TJS__NEW_RUNTIME_HOOK,
+    };
 
     memcpy(options, &default_options, sizeof(*options));
 }
@@ -511,9 +522,10 @@ int tjs__class_register(JSContext *ctx, TJSClass c, const JSClassDef *def) {
     return 0;
 }
 
-TJSRuntime *TJS_NewRuntimeWorker(void) {
+TJSRuntime *TJS_NewRuntimeWorker(TJSNewRuntimeHook on_new_runtime) {
     TJSRunOptions options;
     TJS_DefaultOptions(&options);
+    options.on_new_runtime = on_new_runtime;
     return TJS_NewRuntimeInternal(true, &options);
 }
 
@@ -650,6 +662,10 @@ TJSRuntime *TJS_NewRuntimeInternal(bool is_worker, TJSRunOptions *options) {
 
     /* Active native-handle self-pins (for teardown). */
     init_list_head(&qrt->handle_pins);
+
+    if (options->on_new_runtime) {
+        options->on_new_runtime(ctx, core);
+    }
 
     return qrt;
 }

@@ -96,6 +96,7 @@ typedef struct {
     const char *cookie_jar_path;
     const char *ca_bundle_path;
     char **preloads;
+    TJSNewRuntimeHook on_new_runtime;
     TJSMailbox *rx; /* worker's receive side */
     TJSMailbox *tx; /* worker's send side */
     uv_sem_t *sem;
@@ -213,7 +214,7 @@ static JSValue worker_preload_and_eval(JSContext *ctx, int argc, JSValue *argv) 
 static void worker_entry(void *arg) {
     worker_data_t *wd = arg;
 
-    TJSRuntime *wrt = TJS_NewRuntimeWorker();
+    TJSRuntime *wrt = TJS_NewRuntimeWorker(wd->on_new_runtime);
     CHECK_NOT_NULL(wrt);
     JSContext *ctx = TJS_GetJSContext(wrt);
 
@@ -448,6 +449,7 @@ static JSValue tjs_worker_constructor(JSContext *ctx, JSValue new_target, int ar
                                   .cookie_jar_path = qrt->lws.cookie_jar_path,
                                   .ca_bundle_path = qrt->lws.ca_bundle_path,
                                   .preloads = qrt->preloads,
+                                  .on_new_runtime = qrt->options.on_new_runtime,
                                   .sem = &sem,
                                   .wrt = NULL,
                                   .exit_async = &w->exit_async };

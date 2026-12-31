@@ -353,7 +353,7 @@ uv_loop_t *TJS_GetLoop(TJSRuntime *qrt);
 /* Stop a worker runtime from another thread, aborting any JS it is running
  * (unlike TJS_Stop, which waits for the running JS to return to the loop). */
 void tjs__runtime_terminate(TJSRuntime *qrt);
-TJSRuntime *TJS_NewRuntimeWorker(void);
+TJSRuntime *TJS_NewRuntimeWorker(TJSNewRuntimeHook on_new_runtime);
 TJSRuntime *TJS_NewRuntimeInternal(bool is_worker, TJSRunOptions *options);
 JSValue TJS_EvalScript(JSContext *ctx, const char *filename);
 JSValue TJS_EvalModule(JSContext *ctx, const char *filename, bool is_main);
