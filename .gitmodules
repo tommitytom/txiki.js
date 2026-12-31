@@ -11,6 +11,7 @@
 [submodule "deps/wamr"]
 	path = deps/wamr
 	url = https://github.com/bytecodealliance/wasm-micro-runtime.git
+	ignore = dirty
 [submodule "deps/mbedtls"]
 	path = deps/mbedtls
 	url = https://github.com/Mbed-TLS/mbedtls
